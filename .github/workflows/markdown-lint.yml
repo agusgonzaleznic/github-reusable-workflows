@@ -57,10 +57,11 @@ jobs:
             MD041: false
             # A level-3 tagline sits straight under a README's title.
             MD001: false
-            # That tagline ends with a full stop. A comma, semicolon, colon or exclamation
-            # mark at the end of a heading is still flagged.
+            # That tagline ends with a full stop, and a greeting like "Hey hey!" with an
+            # exclamation mark. A comma, semicolon or colon at the end of a heading is
+            # still flagged; --fix would delete the punctuation it flags.
             MD026:
-              punctuation: ",;:!"
+              punctuation: ",;:"
             # The same heading may repeat under different parents, like "Verify" in each
             # section of a runbook.
             MD024:
