@@ -1,0 +1,102 @@
+name: Lint Markdown
+
+# Lints a repository's Markdown with markdownlint-cli2 and one configuration for every
+# caller, so the house rules live here and nowhere else. The configuration is written out
+# below, in this file, which means a caller's pin to a release also pins the rules.
+#
+# A repository's own .markdownlint* file is merged on top of these rules by markdownlint-cli2
+# itself, so it can relax or add a rule. Keep that rare: the job lists every such file as a
+# notice, so an override is never silent.
+on:
+  workflow_call:
+    inputs:
+      globs:
+        description: 'Newline-separated globs of files to lint; a leading # excludes, for example #docs/resources'
+        required: false
+        type: string
+        default: |
+          **/*.md
+          #node_modules
+      runs-on:
+        description: 'Runner label'
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+# Least-privilege token: this workflow only reads the repo.
+permissions:
+  contents: read
+
+jobs:
+  # The job name is part of the callers' checks ("Markdown / markdownlint"): renaming it is a
+  # breaking change.
+  markdownlint:
+    name: markdownlint
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write the shared rules
+        run: |
+          cat > "$RUNNER_TEMP/shared.markdownlint-cli2.yaml" <<'RULES'
+          config:
+            # Prose is one paragraph per line, so a line is as long as its paragraph.
+            MD013: false
+            # READMEs use HTML for the centered header and footer, line breaks, small print
+            # and collapsible sections, and terraform-docs writes anchors and <pre> blocks.
+            # Any other element is still flagged.
+            MD033:
+              allowed_elements: [a, b, br, details, div, img, pre, sub, summary]
+            # A README opens with its HTML header, and an issue or pull request template with
+            # a level-2 heading, because the title is the level-1 heading on the page.
+            MD041: false
+            # A level-3 tagline sits straight under a README's title.
+            MD001: false
+            # That tagline ends with a full stop. A comma, semicolon, colon or exclamation
+            # mark at the end of a heading is still flagged.
+            MD026:
+              punctuation: ",;:!"
+            # The same heading may repeat under different parents, like "Verify" in each
+            # section of a runbook.
+            MD024:
+              siblings_only: true
+            # GitHub turns a bare URL into a link by itself.
+            MD034: false
+            # Two quotes or alerts in a row stay two blocks, with a blank line between them.
+            MD028: false
+            # A bold line can label a list without being a heading, and a numbered list may
+            # carry its numbering on after such a label.
+            MD036: false
+            MD029: false
+            # Tables are written with |---| under | cell | rows. Missing pipes and a wrong
+            # column count are still flagged (MD055, MD056).
+            MD060: false
+            # Lists use dashes, and code blocks are fenced, each with a language (MD040).
+            MD004:
+              style: dash
+            MD046:
+              style: fenced
+          RULES
+
+      # markdownlint-cli2 applies a .markdownlint* file in the repository on top of the
+      # shared rules; name each one so a reviewer sees it.
+      - name: List the repository's own rule files
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r f; do
+            echo "::notice file=${f#./}::${f#./} changes the shared Markdown rules for its folder"
+            found=$((found + 1))
+          done < <(find . -path ./.git -prune -o -path '*/node_modules' -prune -o -type f -name '.markdownlint*' -print)
+          echo "$found rule file(s) of the repository's own"
+
+      - name: Lint the Markdown
+        uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34  # v25.0.0
+        with:
+          config: ${{ runner.temp }}/shared.markdownlint-cli2.yaml
+          globs: ${{ inputs.globs }}

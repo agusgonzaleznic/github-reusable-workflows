@@ -31,6 +31,11 @@ jobs:
     name: Lint
     uses: ./.github/workflows/actions-lint.yml
 
+  # This repository's own Markdown, with the shared rules from this commit.
+  markdown:
+    name: Markdown
+    uses: ./.github/workflows/markdown-lint.yml
+
   # The scenarios of version-tag.yml's script, run against throwaway git repositories
   # and a stand-in for gh: nothing here talks to GitHub.
   test:
@@ -78,7 +83,7 @@ jobs:
   release:
     name: Release
     if: github.event_name == 'push'
-    needs: [lint, test, test-dependency-snapshot]
+    needs: [lint, markdown, test, test-dependency-snapshot]
     uses: ./.github/workflows/version-tag.yml
     permissions:
       contents: write

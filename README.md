@@ -28,8 +28,8 @@ and every input, output and permission is read from the workflow files.
 ## 🧭 What this is
 
 Each file under `.github/workflows/` with `workflow_call` as its trigger is a reusable workflow.
-A repository calls one with a short job and keeps nothing else of it. As of 14 November 2026 there
-are nine, and the latest release is v1.11.0. Two more files here, `lint.yml` and `release.yml`, are
+A repository calls one with a short job and keeps nothing else of it. As of 30 November 2026 there
+are ten; the newest, `markdown-lint.yml`, came with v1.14.0. Two more files here, `lint.yml` and `release.yml`, are
 this repository's own gate and release, and they call the shared ones.
 
 What it doesn't do:
@@ -70,6 +70,7 @@ contract, and a ruleset can require them. Each workflow file documents its input
 | [`vite-ci.yml`](#vite-ci) | Lints and builds a Vite app on pull requests | `contents: read` | `Lint and Build` |
 | [`python-build.yml`](#python-build) | Builds the sdist and wheel with uv, uploads them as one artifact | `contents: read` | `Build sdist and wheel` |
 | [`actions-lint.yml`](#lint-workflows-and-action-pins) | actionlint plus a proof of every action pin | `contents: read` | `actionlint`, `Verify action pins` |
+| [`markdown-lint.yml`](#lint-markdown) | Lints the Markdown with one set of rules for every repository | `contents: read` | `markdownlint` |
 | [`python-tests.yml`](#python-tests) | Runs the tests once per Python version, from hash-locked requirements | `contents: read` | `Python 3.12`, `Python 3.13` (one per version) |
 | [`dependency-snapshot.yml`](#dependency-snapshot) | Sends the dependency graph the versions that pinned requirements files hold | `contents: write` | `Submit the dependency snapshot` |
 | [`security-alerts.yml`](#security-alerts) | Lists open alerts of every repository an account owns, fails on any | nothing | `Open security alerts` |
@@ -175,6 +176,24 @@ for example with `pin-paths: .github/workflows action.yml` (default `.github/wor
 also takes `actionlint-files`, `prepare-command` (before actionlint, for example rendering workflow
 templates), `extra-pin-command` (after the pin check, with `GH_TOKEN` set) and `runs-on`, which must be
 a Linux x64 runner.
+
+### Lint Markdown
+
+[`markdown-lint.yml`](.github/workflows/markdown-lint.yml) lints the caller's Markdown with
+markdownlint-cli2 0.24.0 (through markdownlint-cli2-action v25.0.0) and one set of rules, written
+out in the workflow's "Write the shared rules" step with the reason for each. A caller's pin to a
+release pins the rules with it, so a rule changes in every repository through the same Dependabot
+bump as any other change here. This repository's own `lint.yml` calls it too.
+
+Call it from a job named `Markdown` (its check is `Markdown / markdownlint`). It takes `globs`
+(newline-separated, a leading `#` excludes; default `**/*.md` and `#node_modules`), for example to
+leave out files a generator writes, and `runs-on`.
+
+markdownlint-cli2 merges a `.markdownlint*` file in the repository on top of the shared rules, so
+a repository can still relax or add a rule for one folder. The job names each such file in a
+notice. To run the same check locally, save the block between the `RULES` markers as
+`shared.markdownlint-cli2.yaml` and run
+`markdownlint-cli2 --config shared.markdownlint-cli2.yaml "**/*.md" "#node_modules"`.
 
 ### Python Tests
 
