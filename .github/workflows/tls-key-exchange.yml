@@ -1,0 +1,260 @@
+name: TLS Key Exchange
+
+# Reads back which TLS key exchange group each host negotiates, and fails when a host that must
+# negotiate the group (X25519MLKEM768, hybrid post-quantum, by default) no longer does. The handshake
+# offers the group first and classical X25519 second, as current browsers do, so the check sees what
+# visitors get. A host that answers with another group, over TLS 1.2, or not at all, fails. A
+# handshake that does not complete is tried three times; a wrong group is not tried again.
+#
+# Two local test servers run first, as controls: one offers the group and must read as the group,
+# the other offers only X25519 and must read as X25519. If either reads wrong, the check itself is
+# broken and the run fails saying so, instead of passing or failing on a reading it cannot trust.
+# An OpenSSL older than 3.5 cannot offer ML-KEM, and that is how it shows.
+#
+# notice-hosts are hosts the caller cannot change, such as a vendor's API: their group is reported
+# as a notice, never a failure, so the run shows the day one of them starts to negotiate the group.
+#
+# Needs OpenSSL 3.5 or newer on the runner: ubuntu-latest is Ubuntu 26.04 with OpenSSL 3.5.5, and
+# Ubuntu 24.04's OpenSSL 3.0 cannot offer ML-KEM. The job needs no token and checks out nothing.
+on:
+  workflow_call:
+    inputs:
+      hosts:
+        description: 'Hosts that must negotiate the group, as host or host:port (port 443 by default), separated by spaces or new lines'
+        required: true
+        type: string
+      notice-hosts:
+        description: 'Hosts whose group is only reported, as a notice, never a failure; same format'
+        required: false
+        type: string
+        default: ''
+      group:
+        description: 'The TLS 1.3 key exchange group the hosts must negotiate'
+        required: false
+        type: string
+        default: 'X25519MLKEM768'
+      runs-on:
+        description: 'Runner label for the job; its OpenSSL must be 3.5 or newer'
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+jobs:
+  # The job name is half of the callers' check names ("<calling job> / Key exchange"): renaming it
+  # is a breaking change.
+  check:
+    name: Key exchange
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    permissions: {}
+
+    steps:
+      # tests/tls-key-exchange/test_tls_key_exchange.py runs this step's script, found by its name:
+      # keep the two in step.
+      - name: Read the negotiated groups
+        shell: python3 -I {0}
+        env:
+          HOSTS: ${{ inputs.hosts }}
+          NOTICE_HOSTS: ${{ inputs.notice-hosts }}
+          GROUP: ${{ inputs.group }}
+        run: |
+          import os
+          import re
+          import shutil
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          CLASSICAL = "X25519"
+          HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?")
+          GROUP_NAME = re.compile(r"[A-Za-z0-9_]+")
+          ATTEMPTS = 3
+          RETRY_DELAY_S = 5
+          HANDSHAKE_TIMEOUT_S = 30
+
+
+          def clean(text):
+              """One line that is safe inside a workflow command."""
+              return " ".join(str(text).replace("%", "%25").split())[:300]
+
+
+          def fail(msg):
+              print(f"::error title=Key exchange::{clean(msg)}")
+              sys.exit(1)
+
+
+          def parse(name, text):
+              """The (host, port) pairs of one input."""
+              found = []
+              for spec in text.split():
+                  if not HOST.fullmatch(spec):
+                      fail(f"{name}: {spec!r} is not a host or host:port")
+                  host, _, port = spec.partition(":")
+                  port = int(port or 443)
+                  if not 0 < port < 65536:
+                      fail(f"{name}: {spec!r} has no valid port")
+                  found.append((host.lower(), port))
+              return found
+
+
+          def negotiated(openssl, host, port, group):
+              """(protocol, group) of one handshake that offers group, then X25519; (None, why) when it
+              does not complete."""
+              cmd = [openssl, "s_client", "-connect", f"{host}:{port}", "-servername", host,
+                     "-groups", f"{group}:{CLASSICAL}", "-brief"]
+              try:
+                  r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                     timeout=HANDSHAKE_TIMEOUT_S)
+              except subprocess.TimeoutExpired:
+                  return None, f"no answer in {HANDSHAKE_TIMEOUT_S} seconds"
+              out = (r.stdout + r.stderr).decode("utf-8", "replace")
+              proto = re.search(r"^Protocol version: (\S+)", out, re.M)
+              if not proto:
+                  lines = out.strip().splitlines()
+                  why = [line for line in lines
+                         if re.search(r"error|errno|refused|unreachable|timed out|unknown", line, re.I)]
+                  return None, (why[0] if why else lines[-1] if lines else "no output")[:160]
+              # TLS 1.3 names the group on its own line; TLS 1.2, and a classical group, show as the
+              # peer's temporary key ("Peer Temp Key: X25519, 253 bits").
+              found = (re.search(r"^Negotiated TLS1\.3 group: (\S+)", out, re.M)
+                       or re.search(r"^Peer Temp Key: ([^,\n]+)", out, re.M))
+              return proto.group(1), found.group(1).strip() if found else "unknown"
+
+
+          def read(openssl, host, port, group, attempts=ATTEMPTS):
+              """negotiated(), tried again while the handshake does not complete."""
+              for attempt in range(1, attempts + 1):
+                  proto, result = negotiated(openssl, host, port, group)
+                  if proto or attempt == attempts:
+                      return proto, result
+                  time.sleep(RETRY_DELAY_S)
+
+
+          def free_port():
+              with socket.socket() as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+
+
+          def start_server(openssl, workdir, groups, servers):
+              """A local TLS 1.3 server that accepts only these groups; its port, or None."""
+              port = free_port()
+              log = os.path.join(workdir, f"server-{port}.log")
+              with open(log, "wb") as out:
+                  proc = subprocess.Popen(
+                      [openssl, "s_server", "-accept", f"127.0.0.1:{port}", "-tls1_3", "-groups", groups,
+                       "-key", os.path.join(workdir, "key.pem"), "-cert", os.path.join(workdir, "cert.pem"),
+                       "-www"],
+                      stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+              servers.append(proc)
+              for _ in range(100):
+                  if proc.poll() is not None:
+                      with open(log, encoding="utf-8", errors="replace") as f:
+                          print(f"  control server for {groups} exited: {clean(f.read())}")
+                      return None
+                  try:
+                      socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                      return port
+                  except OSError:
+                      time.sleep(0.1)
+              return None
+
+
+          def controls(openssl, group):
+              """Proves the reader on two local servers; a reason when it cannot be trusted, else ''."""
+              servers = []
+              with tempfile.TemporaryDirectory() as workdir:
+                  try:
+                      key = subprocess.run(
+                          [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                           "-nodes", "-days", "1", "-subj", "/CN=localhost",
+                           "-keyout", os.path.join(workdir, "key.pem"), "-out", os.path.join(workdir, "cert.pem")],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                      if key.returncode != 0:
+                          return f"could not make the controls' certificate: {clean(key.stderr.decode(errors='replace'))}"
+                      cases = ((f"{group}:{CLASSICAL}", group), (CLASSICAL, CLASSICAL))
+                      for groups, want in cases:
+                          port = start_server(openssl, workdir, groups, servers)
+                          if port is None:
+                              return f"the control server for {groups} did not start"
+                          proto, got = read(openssl, "localhost", port, group, attempts=1)
+                          shown = f"{got} over {proto}" if proto else f"no handshake ({got})"
+                          print(f"  control  server offers {groups:<24} read {shown}, want {want}")
+                          if (proto, got) != ("TLSv1.3", want):
+                              return f"a local server that offers {groups} read as {shown}, not {want}"
+                      return ""
+                  finally:
+                      for proc in servers:
+                          proc.kill()
+                          proc.wait()
+
+
+          def summary(lines):
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+
+
+          def main():
+              group = os.environ.get("GROUP", "").strip()
+              if not GROUP_NAME.fullmatch(group):
+                  fail(f"group: {group!r} is not a group name")
+              hosts = parse("hosts", os.environ.get("HOSTS", ""))
+              notice_hosts = parse("notice-hosts", os.environ.get("NOTICE_HOSTS", ""))
+              if not hosts:
+                  fail("hosts is empty: name at least one host that must negotiate the group")
+
+              openssl = shutil.which("openssl")
+              if not openssl:
+                  fail("openssl is not on the runner's PATH")
+              version = subprocess.run([openssl, "version"], stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, timeout=30).stdout.strip()
+              print(f"{version or 'openssl printed no version'}; offering {group}, then {CLASSICAL}")
+
+              broken = controls(openssl, group)
+              if broken:
+                  fail(f"The check is broken, so nothing was checked: {broken}. {version} may be older "
+                       f"than OpenSSL 3.5, which is the first that can offer ML-KEM groups.")
+
+              table = ["| Host | Result | Protocol | Group |", "|---|---|---|---|"]
+              failed = 0
+              for host, port in hosts:
+                  proto, got = read(openssl, host, port, group)
+                  name = f"{host}:{port}"
+                  if (proto, got) == ("TLSv1.3", group):
+                      print(f"  ok       {name:<40} {proto} {got}")
+                      table.append(f"| {name} | ok | {proto} | {got} |")
+                      continue
+                  failed += 1
+                  shown = f"{got} over {proto}" if proto else f"no handshake after {ATTEMPTS} attempts ({got})"
+                  print(f"  FAIL     {name:<40} {shown}")
+                  print(f"::error title=Key exchange::{clean(f'{name} negotiated {shown}, not {group}.')}")
+                  table.append(f"| {name} | **failed** | {proto or '-'} | {clean(got)} |")
+
+              for host, port in notice_hosts:
+                  proto, got = read(openssl, host, port, group)
+                  name = f"{host}:{port}"
+                  if (proto, got) == ("TLSv1.3", group):
+                      msg = f"{name} now negotiates {group}: it can move to hosts, where losing it fails the check."
+                      result = "notice: now negotiates the group"
+                  elif proto:
+                      msg = f"{name} negotiates {got} over {proto}, not {group}. Reported only."
+                      result = "notice"
+                  else:
+                      msg = f"{name}: no handshake after {ATTEMPTS} attempts ({got}). Reported only."
+                      result = "notice: no handshake"
+                  print(f"  notice   {name:<40} {got if proto else 'no handshake'}")
+                  print(f"::notice title=Key exchange::{clean(msg)}")
+                  table.append(f"| {name} | {result} | {proto or '-'} | {clean(got)} |")
+
+              summary([f"### TLS key exchange: {group}", "", f"{version}. Both controls passed.", ""] + table)
+              if failed:
+                  print(f"{failed} of {len(hosts)} host(s) did not negotiate {group}.")
+                  sys.exit(1)
+              print(f"All {len(hosts)} host(s) negotiated {group}.")
+
+
+          main()

@@ -28,8 +28,8 @@ and every input, output and permission is read from the workflow files.
 ## 🧭 What this is
 
 Each file under `.github/workflows/` with `workflow_call` as its trigger is a reusable workflow.
-A repository calls one with a short job and keeps nothing else of it. As of 30 November 2026 there
-are ten; the newest, `markdown-lint.yml`, came with v1.14.0. Two more files here, `lint.yml` and `release.yml`, are
+A repository calls one with a short job and keeps nothing else of it. As of 4 December 2026 there
+are eleven; the newest, `tls-key-exchange.yml`, came with v1.16.0. Two more files here, `lint.yml` and `release.yml`, are
 this repository's own gate and release, and they call the shared ones.
 
 What it doesn't do:
@@ -38,8 +38,9 @@ What it doesn't do:
 - **The Vite cache is npm only.** The two Vite workflows always set up Node with `cache: 'npm'`. The
   install, lint and build commands are inputs.
 - **No test of the Vite, Python and alert workflows until someone calls them.** Every pull request
-  here runs actionlint, the action-pin check, and the cases of `version-tag.yml` and
-  `dependency-snapshot.yml` against a stand-in for gh, and `github-release.yml` runs on every release.
+  here runs actionlint, the action-pin check, the cases of `version-tag.yml` and
+  `dependency-snapshot.yml` against a stand-in for gh, and those of `tls-key-exchange.yml` against
+  local TLS servers, and `github-release.yml` runs on every release.
 - **No licence file yet** (see [Licence](#licence)).
 
 ## ⚡ Quick start
@@ -74,6 +75,7 @@ contract, and a ruleset can require them. Each workflow file documents its input
 | [`python-tests.yml`](#python-tests) | Runs the tests once per Python version, from hash-locked requirements | `contents: read` | `Python 3.12`, `Python 3.13` (one per version) |
 | [`dependency-snapshot.yml`](#dependency-snapshot) | Sends the dependency graph the versions that pinned requirements files hold | `contents: write` | `Submit the dependency snapshot` |
 | [`security-alerts.yml`](#security-alerts) | Lists open alerts of every repository an account owns, fails on any | nothing | `Open security alerts` |
+| [`tls-key-exchange.yml`](#tls-key-exchange) | Fails when a host stops negotiating a TLS key exchange group, hybrid post-quantum by default | nothing | `Key exchange` |
 | [`github-release.yml`](#github-release) | Publishes the GitHub release of a version tag, from the trunk only | `contents: write` | `Publish the release` |
 | [`version-tag.yml`](#version-tag) | Makes the merge to the default branch the release | see [Version Tag](#version-tag) | `Check the version`, `Tag the version` |
 
@@ -260,6 +262,31 @@ token (its scopes are in the workflow file). Pass it as a named secret, never `s
 GitHub sends a failed scheduled run's notification to the account that created the workflow, or to
 the last one that changed its cron line, so only the owner's account should edit it.
 
+### TLS Key Exchange
+
+[`tls-key-exchange.yml`](.github/workflows/tls-key-exchange.yml) reads back the TLS key exchange
+group each host negotiates, and fails when a host stops negotiating the group: `X25519MLKEM768`
+(hybrid post-quantum) by default. It offers the group first and classical X25519 second, as current
+browsers do, so it checks what visitors get. Two local test servers run first as controls, one that
+must read as the group and one that must read as X25519; if either reads wrong, the run fails as a
+broken check instead of trusting the reading. `notice-hosts` are only reported, as notices, so a run
+shows the day a vendor's API starts to negotiate the group.
+
+```yaml
+# on: schedule
+jobs:
+  post-quantum:
+    name: Post-quantum
+    uses: agusgonzaleznic/github-reusable-workflows/.github/workflows/tls-key-exchange.yml@<sha>  # v1.16.0
+    with:
+      hosts: example.com www.example.com
+      notice-hosts: api.github.com
+```
+
+Its check is then `Post-quantum / Key exchange`. The caller grants nothing, and the job checks out
+no code. It needs OpenSSL 3.5 or newer on the runner: `ubuntu-latest` (Ubuntu 26.04, OpenSSL 3.5.5)
+has it, and Ubuntu 24.04 doesn't, which the controls report as a broken check.
+
 ### GitHub Release
 
 [`github-release.yml`](.github/workflows/github-release.yml) publishes the GitHub release of the
@@ -391,7 +418,7 @@ release by hand. `lint.yml` runs on every pull request and every push to `main`,
 flowchart TD
     pr["Pull request changes<br/>a workflow"] --> check["Release / Check the version<br/>notice: the merge releases vX.Y.0"]
     check --> merge["Merge to main"]
-    merge --> gate["Lint and Test version-tag.yml<br/>both pass"]
+    merge --> gate["Lint and every test<br/>pass"]
     gate --> shipped{"A workflow changed<br/>since the newest tag?"}
     shipped -- no --> finish["Finish the newest tag's release<br/>if it is unfinished"]
     shipped -- yes --> breaking{"A merged pull request<br/>has the label breaking?"}
@@ -424,7 +451,7 @@ Callers pin to commit SHAs of this repository, so its integrity is the root of t
   each pin in this repository on every pull request.
 - **Least-privilege `GITHUB_TOKEN`.** Each workflow declares the minimum it needs: `pages: write` and
   `id-token: write` only on the deploy job, `contents: write` only to publish a release or send a
-  dependency snapshot, nothing at all for `security-alerts.yml`, and `version-tag.yml` runs with what
+  dependency snapshot, nothing at all for `security-alerts.yml` and `tls-key-exchange.yml`, and `version-tag.yml` runs with what
   the caller grants. None of them sets a `concurrency` group: that belongs to the caller, or the two
   can deadlock.
 - **`persist-credentials: false`** on every checkout, so the token isn't written to `.git/config`, and
