@@ -78,7 +78,7 @@ def base(root):
 
 
 def run(fx, step, *, event="push", version="", tags=False, paths=PKG, ref="refs/heads/main", pr=None,
-        labels="null", workflow="release.yml", state=None, env=None):
+        labels="null", workflow="release.yml", state=None, env=None, first_version=""):
     sha = pr[1] if pr else fx.git("rev-parse", "HEAD")
     st = {"repo": REPO, "tip": sha, "releases": ["v1.0.0"], "runs_by_tag": {"v1.0.0": [DONE]}, "runs": {"1": "success"}}
     st.update(state or {})
@@ -96,7 +96,7 @@ def run(fx, step, *, event="push", version="", tags=False, paths=PKG, ref="refs/
                     GITHUB_STEP_SUMMARY=str(fx.root / "summary"), GH_TOKEN="fake", REPO=REPO, EVENT=event, REF=ref,
                     SHA=sha, TRUNK="main", PR_BASE=pr[0] if pr else "", PR_HEAD=pr[1] if pr else "",
                     PR_LABELS=labels, VERSION=version, VERSION_FROM_TAGS="true" if tags else "false",
-                    RELEASE_PATHS=paths, RELEASE_WORKFLOW=workflow)
+                    FIRST_VERSION=first_version, RELEASE_PATHS=paths, RELEASE_WORKFLOW=workflow)
     step_env.update(env or {})
     r = subprocess.run([BASH, str(step)], cwd=fx.dir, env=step_env, capture_output=True, text=True, timeout=120)
     final = json.loads(state_file.read_text())
@@ -452,6 +452,70 @@ def a08_a_commit_without_a_pull_request_gets_a_warning(root, step):
     sha = fx.commit({".github/workflows/new.yml": "on: push\n"})
     res = run(fx, step, tags=True, paths=WF, state={"pr_labels": {sha: None}})
     return expect(res, 0, created=["v1.1.0"], dispatched=["v1.1.0"], says="::warning::")
+
+
+# ---- first-version: the version tagged when there is no tag yet ----
+
+NO_TAGS = {"releases": [], "runs_by_tag": {}}
+
+
+@scenario
+def i01_no_tag_yet_releases_the_first_version(root, step):
+    fx = Fixture(root)
+    fx.commit({".github/workflows/x.yml": "on: push\n"})
+    res = run(fx, step, tags=True, paths=WF, state=NO_TAGS, first_version="0.1.0")
+    return expect(res, 0, created=["v0.1.0"], dispatched=["v0.1.0"], says="Released v0.1.0")
+
+
+@scenario
+def i02_the_pull_request_names_the_first_version_whatever_the_label(root, step):
+    fx = Fixture(root)
+    fx.commit({".github/workflows/x.yml": "on: push\n"})
+    pr = fx.topic({".github/workflows/new.yml": "on: push\n"})
+    common = dict(event="pull_request", ref="refs/pull/1/merge", pr=pr, tags=True, paths=WF, state=NO_TAGS,
+                  first_version="0.1.0")
+    return (expect(run(fx, step, labels="[]", **common), 0, says="The merge releases v0.1.0")
+            + expect(run(fx, step, labels='["breaking"]', **common), 0, says="The merge releases v0.1.0"))
+
+
+@scenario
+def i03_first_version_is_ignored_once_a_tag_exists(root, step):
+    fx = base(root)
+    fx.commit({".github/workflows/new.yml": "on: push\n"})
+    res = run(fx, step, tags=True, paths=WF, first_version="0.1.0")
+    return expect(res, 0, created=["v1.1.0"], dispatched=["v1.1.0"])
+
+
+@scenario
+def i04_after_0_1_0_a_minor_bump_then_breaking_reaches_1_0_0(root, step):
+    fx = Fixture(root)
+    fx.commit({".github/workflows/x.yml": "on: push\n"})
+    fx.tag("v0.1.0")
+    sha = fx.commit({".github/workflows/new.yml": "on: push\n"})
+    state = {"releases": ["v0.1.0"], "runs_by_tag": {"v0.1.0": [DONE]}}
+    minor = run(fx, step, tags=True, paths=WF, state=state, first_version="0.1.0")
+    major = run(fx, step, tags=True, paths=WF, state=dict(state, pr_labels={sha: ["breaking"]}), first_version="0.1.0")
+    return (expect(minor, 0, created=["v0.2.0"], dispatched=["v0.2.0"])
+            + expect(major, 0, created=["v1.0.0"], dispatched=["v1.0.0"]))
+
+
+@scenario
+def i05_first_version_without_version_from_tags_fails_before_any_tag(root, step):
+    fx = Fixture(root)
+    fx.bump("0.1.0")
+    res = run(fx, step, version="0.1.0", state=NO_TAGS, first_version="0.1.0")
+    return expect(res, 1, says="first-version works only with version-from-tags")
+
+
+@scenario
+def i06_a_malformed_first_version_fails_before_any_tag(root, step):
+    fx = Fixture(root)
+    fx.commit({".github/workflows/x.yml": "on: push\n"})
+    problems = []
+    for bad in ("0.1", "v0.1.0", "00.1.0", "0.1.0-rc1"):
+        problems += expect(run(fx, step, tags=True, paths=WF, state=NO_TAGS, first_version=bad), 1,
+                           says=f"first-version '{bad}' is not X.Y.Z")
+    return problems
 
 
 # ---- tags without the v (X.Y.Z, made by hand before this workflow) ----

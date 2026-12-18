@@ -14,8 +14,11 @@ name: Version Tag
 #   An empty version fails, so a typo in the caller cannot fall through to the other way.
 # - version-from-tags: true, for a repository whose tags are its only version. On main, when a
 #   release path changed since the newest tag, the next version is tagged: the minor version up, or
-#   the major version up when a pull request merged since that tag has the label "breaking"; 1.0.0
-#   when there is no tag yet.
+#   the major version up when a pull request merged since that tag has the label "breaking"; when
+#   there is no tag yet, first-version (default 1.0.0). A first version of 0.1.0 suits a project
+#   that is not stable yet: it then moves 0.2.0, 0.3.0 and so on, and the label "breaking" takes it
+#   to 1.0.0. first-version is ignored once a version tag exists, and fails without
+#   version-from-tags, so it cannot change a package's version by accident.
 #
 # Version tags are vX.Y.Z. A tag X.Y.Z without the v (made by hand before this workflow, say) counts
 # as a version too, and as released: github-release.yml releases v tags only, so no run could. When
@@ -57,6 +60,11 @@ on:
         required: false
         type: boolean
         default: false
+      first-version:
+        description: 'With version-from-tags, the version tagged when there is no version tag yet, X.Y.Z; empty means 1.0.0'
+        required: false
+        type: string
+        default: ''
       release-paths:
         description: 'Paths that ship, one per line: a path ending in / covers everything under it, any other path one file'
         required: true
@@ -110,6 +118,7 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           VERSION: ${{ inputs.version }}
           VERSION_FROM_TAGS: ${{ inputs.version-from-tags }}
+          FIRST_VERSION: ${{ inputs.first-version }}
           RELEASE_PATHS: ${{ inputs.release-paths }}
           RELEASE_WORKFLOW: ${{ inputs.release-workflow }}
         run: |
@@ -150,10 +159,10 @@ jobs:
           }
 
           # The next version after NEWEST: the major version up when BREAKING is yes, else the
-          # minor version up; 1.0.0 when there is no tag yet.
+          # minor version up; the first version when there is no tag yet, whatever the label.
           next_version() {
             local major minor patch
-            if [ -z "$1" ]; then echo 1.0.0; return; fi
+            if [ -z "$1" ]; then echo "$first_version"; return; fi
             IFS=. read -r major minor patch <<<"$1"
             : "$patch"
             if [ "$2" = yes ]; then echo "$((major + 1)).0.0"; else echo "$major.$((minor + 1)).0"; fi
@@ -166,6 +175,18 @@ jobs:
             fail "The version is empty. Pass the version the commit ships, or set version-from-tags: true to take the next version from the tags"
           elif ! is_version "$VERSION"; then
             fail "The version '$VERSION' is not X.Y.Z (no leading zeros, no suffix)"
+          fi
+
+          # The version tagged when there is no version tag yet, with version-from-tags only.
+          first_version=1.0.0
+          if [ -n "$FIRST_VERSION" ]; then
+            if [ "$VERSION_FROM_TAGS" != true ]; then
+              fail "first-version works only with version-from-tags: true; with version, the version itself is the first one"
+            fi
+            if ! is_version "$FIRST_VERSION"; then
+              fail "first-version '$FIRST_VERSION' is not X.Y.Z (no leading zeros, no suffix)"
+            fi
+            first_version=$FIRST_VERSION
           fi
 
           # The release paths: relative, inside the repository, at least one, and a directory
@@ -351,7 +372,7 @@ jobs:
               target='' problem=''
               if [ "$VERSION_FROM_TAGS" = true ]; then
                 if [ -z "$newest" ]; then
-                  target=1.0.0
+                  target=$first_version
                 else
                   shipped=$(changed "refs/tags/$newest" "$SHA" | shipping)
                   if [ -n "$shipped" ]; then
