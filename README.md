@@ -332,10 +332,13 @@ picks one of two ways to choose the version:
 | Input | For | On a pull request | On the default branch |
 |---|---|---|---|
 | `version`, from the code (`__version__`, say) | A package whose files carry their version | A change under `release-paths` needs a version newer than every version tag (`vX.Y.Z` or `X.Y.Z`) | A newer version is tagged and released. A change under `release-paths` with the version unchanged fails the run, because it would never ship |
-| `version-from-tags: true` | A repository whose tags are its only version | A notice of the version the merge releases | When anything under `release-paths` changed since the newest tag: the next minor version, or the next major version when a pull request merged since that tag has the label `breaking`; `1.0.0` when there is no tag |
+| `version-from-tags: true` | A repository whose tags are its only version | A notice of the version the merge releases | When anything under `release-paths` changed since the newest tag: the next minor version, or the next major version when a pull request merged since that tag has the label `breaking`; `first-version` (default `1.0.0`) when there is no tag |
 
 An empty `version` without `version-from-tags` fails, and so do both together, so a typo in the caller
-can't fall through to the other way. `release-paths` is required: one path per line, a path ending in
+can't fall through to the other way. `first-version` is the version tagged when there is no version tag
+yet, with `version-from-tags` only (it fails with `version`, and once a tag exists it is ignored). Set it
+to `0.1.0` for a project that is not stable yet: merges then release `0.2.0`, `0.3.0` and so on, and a
+pull request labelled `breaking` releases `1.0.0`. `release-paths` is required: one path per line, a path ending in
 `/` covering everything under it. `release-workflow` (default `release.yml`) names the workflow started
 on a new tag, and it needs `workflow_dispatch`. The output `tag` is the tag whose release the run
 started, re-ran or waited for; empty when there was none.
