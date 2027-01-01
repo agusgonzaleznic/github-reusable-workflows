@@ -16,6 +16,10 @@ name: Security Alerts
 # under-scoped token can never read as "no alerts". So does a token that sees fewer than
 # min-repos repositories, and an alert kind that no repository answered for.
 #
+# A repository named in dependabot-off is expected to have Dependabot alerts turned off. Anywhere
+# else that answer fails the run, and so does a named repository that answers with alerts again or
+# that the token no longer sees, so the list cannot go stale.
+#
 # control: true reads dismissed, fixed and resolved alerts instead of open ones, so the run must
 # fail: it proves the check can.
 on:
@@ -29,6 +33,11 @@ on:
         description: 'Fewest repositories the token must see; raise it when one is created'
         required: true
         type: number
+      dependabot-off:
+        description: 'Repositories, separated by spaces, whose Dependabot alerts are off on purpose'
+        required: false
+        type: string
+        default: ''
       control:
         description: 'Read closed alerts instead of open ones; the run must fail'
         required: false
@@ -60,6 +69,7 @@ jobs:
           OWNER: ${{ inputs.owner }}
           MIN_REPOS: ${{ inputs.min-repos }}
           CONTROL: ${{ inputs.control }}
+          DEPENDABOT_OFF: ${{ inputs.dependabot-off }}
         run: |
           import datetime
           import json
@@ -73,6 +83,7 @@ jobs:
           TOKEN, OWNER = os.environ["GH_TOKEN"], os.environ["OWNER"]
           MIN_REPOS = int(os.environ["MIN_REPOS"])
           CONTROL = os.environ.get("CONTROL") == "true"
+          DEPENDABOT_OFF = set(os.environ.get("DEPENDABOT_OFF", "").split())
           NOW = datetime.datetime.now(datetime.timezone.utc)
 
           # Alert kind: (endpoint, the states to read). A control run reads closed alerts.
@@ -88,6 +99,8 @@ jobs:
               ("secret scanning", 404, "Secret scanning is disabled on this repository."),
               ("code scanning", 404, "no analysis found"),
           }
+          # Accepted only for a repository named in dependabot-off.
+          DEPENDABOT_DISABLED = (403, "Dependabot alerts are disabled for this repository.")
 
 
           def get(url):
@@ -141,9 +154,16 @@ jobs:
               repos = sorted((r for r in repos if r["owner"]["login"] == OWNER and not r["archived"]), key=lambda r: r["name"])
               if status == 200 and len(repos) < MIN_REPOS:
                   errors.append(f"the token sees {len(repos)} repositories, fewer than min-repos ({MIN_REPOS})")
+              for name in sorted(DEPENDABOT_OFF - {r["name"] for r in repos}):
+                  errors.append(f"{name}: named in dependabot-off, but the token does not see it")
               for r in repos:
                   for kind, (path, states) in KINDS.items():
                       st, res = get(f"{API}/repos/{OWNER}/{r['name']}/{path}?state={states}&per_page=100")
+                      if kind == "dependabot" and r["name"] in DEPENDABOT_OFF:
+                          if (st, res) == DEPENDABOT_DISABLED:
+                              continue
+                          if st == 200:
+                              errors.append(f"{r['name']}: named in dependabot-off, but its Dependabot alerts are on")
                       if st == 200:
                           answered[kind] += 1
                           rows += [row(r["name"], kind, a) for a in res]
