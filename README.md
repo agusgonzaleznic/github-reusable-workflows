@@ -241,6 +241,10 @@ has nothing to analyse in. So an expired, revoked or under-scoped token turns th
 a token that sees fewer than `min-repos` repositories, or an alert kind no repository answered for. A
 run with `control: true` reads closed alerts instead and must fail, which proves the check can.
 
+When Dependabot alerts are off on purpose, on a fork for example, name the repository in
+`dependabot-off` (names separated by spaces). Alerts turned off anywhere else still fail the run, and
+so does a named repository that has them on again or that the token doesn't see.
+
 The caller runs it on a schedule (`cron: "17 6 * * 1"`, Mondays 06:17 UTC) and on
 `workflow_dispatch` with a boolean `control` input, and `permissions: {}`:
 
